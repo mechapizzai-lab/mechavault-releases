@@ -29,7 +29,7 @@ on:
         type: boolean
         default: false
       logiciels:
-        description: Installer pour de vrai les logiciels partagés (Blender, FFmpeg, PostgreSQL…) sur les deux sortes de Mac
+        description: Installer pour de vrai les logiciels partagés (Blender, FFmpeg, PostgreSQL, Chrome…) sur les deux sortes de Mac, et passer les tests du moule des applis
         type: boolean
         default: false
 
@@ -212,3 +212,9 @@ jobs:
       - name: Télécharger, installer et lancer chaque logiciel comme le fait le Vault, puis démarrer PostgreSQL et Mailpit
         working-directory: hub/store
         run: node --import tsx scripts/essai-logiciels.ts "$RUNNER_TEMP/outils" --services
+      - name: Le moule des applis sur Mac (arrêt des programmes lancés, démarrage, paquet)
+        if: always()
+        working-directory: hub/modele-appli
+        run: |
+          npm ci --no-audit --no-fund
+          node --import tsx --test --test-reporter=spec tests/*.test.ts
