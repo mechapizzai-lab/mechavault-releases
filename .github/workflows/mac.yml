@@ -1,0 +1,196 @@
+# MechaVault pour Mac : fabriqué sur un Mac de GitHub, signé et notarisé par Apple, puis ajouté à la release du Vault.
+#
+# Ce fichier vit dans le Hub (store/ci/mac.yml) ; « npm run mac:ci » (dans store/) le recopie dans le dépôt public
+# mechapizzai-lab/mechavault-releases, où il tourne : les Mac de GitHub y sont gratuits.
+# Il est lancé par « npm run publier » ; pour un essai à la main : onglet Actions › MechaVault pour Mac › Run workflow.
+#
+# Secrets du dépôt mechavault-releases (jamais dans un fichier) :
+#   HUB_CLE_DEPLOIEMENT          clé SSH en lecture seule sur mechavault-hub (le code du Vault est privé)
+#   MAC_CERTIFICAT               certificat « Developer ID Application » d'Apple (.p12, en base64)
+#   MAC_CERTIFICAT_MOT_DE_PASSE  son mot de passe
+#   APPLE_API_CLE                clé d'API App Store Connect (contenu du .p8), pour la notarisation
+#   APPLE_API_CLE_ID, APPLE_API_EMETTEUR   son identifiant et celui de l'émetteur
+# Sans certificat, le Vault Mac est signé « ad hoc » : bon pour un essai, jamais publié aux membres.
+name: MechaVault pour Mac
+run-name: MechaVault ${{ inputs.version }} pour Mac${{ inputs.publier && ' (publication)' || ' (essai)' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version du Vault (celle de store/package.json), par exemple 0.13.0
+        required: true
+      commit:
+        description: Commit du Hub à fabriquer (main par défaut)
+        required: true
+        default: main
+      publier:
+        description: Ajouter le Vault Mac à la release v<version> (sinon, essai seulement)
+        type: boolean
+        default: false
+      logiciels:
+        description: Installer pour de vrai les logiciels partagés (Blender, FFmpeg, PostgreSQL…) sur les deux sortes de Mac
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-${{ inputs.version }}
+
+jobs:
+  vault:
+    name: Fabriquer le Vault Mac
+    runs-on: macos-15
+    timeout-minutes: 80
+    steps:
+      - name: Code du Hub
+        uses: actions/checkout@v4
+        with:
+          repository: mechapizzai-lab/mechavault-hub
+          ref: ${{ inputs.commit }}
+          ssh-key: ${{ secrets.HUB_CLE_DEPLOIEMENT }}
+          path: hub
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: hub/store/package-lock.json
+
+      - name: Bonne version
+        working-directory: hub/store
+        run: |
+          trouvee="$(node -p "require('./package.json').version")"
+          if [ "$trouvee" != "${{ inputs.version }}" ]; then echo "::error::Le Hub est en $trouvee, pas en ${{ inputs.version }}."; exit 1; fi
+
+      - name: Installer
+        working-directory: hub/store
+        run: npm ci --no-audit --no-fund
+
+      - name: Tests du Vault, sur Mac
+        working-directory: hub/store
+        run: node --import tsx --test --test-reporter=dot tests/*.test.ts
+
+      - name: Construire
+        working-directory: hub/store
+        run: npm run build
+
+      - name: Fond de la fenêtre d'installation
+        working-directory: hub/store
+        run: |
+          # Redessiné ici pour avoir la police du Mac ; sinon, celui du Hub sert tel quel.
+          perl -e 'alarm 120; exec @ARGV' npx electron scripts/fond-dmg.cjs || echo "Fond du Hub gardé."
+          tiffutil -cathidpicheck ressources/mac/fond-dmg.png ressources/mac/fond-dmg@2x.png -out ressources/mac/fond-dmg.tiff
+
+      - name: Fabriquer, signer et notariser
+        id: fabriquer
+        working-directory: hub/store
+        env:
+          CERTIFICAT: ${{ secrets.MAC_CERTIFICAT }}
+          CERTIFICAT_MOT_DE_PASSE: ${{ secrets.MAC_CERTIFICAT_MOT_DE_PASSE }}
+          CLE_P8: ${{ secrets.APPLE_API_CLE }}
+          CLE_ID: ${{ secrets.APPLE_API_CLE_ID }}
+          EMETTEUR: ${{ secrets.APPLE_API_EMETTEUR }}
+        run: |
+          if [ -n "$CERTIFICAT" ] && [ -n "$CLE_P8" ]; then
+            printf '%s' "$CLE_P8" > "$RUNNER_TEMP/cle-apple.p8"
+            CSC_LINK="$CERTIFICAT" CSC_KEY_PASSWORD="$CERTIFICAT_MOT_DE_PASSE" \
+            APPLE_API_KEY="$RUNNER_TEMP/cle-apple.p8" APPLE_API_KEY_ID="$CLE_ID" APPLE_API_ISSUER="$EMETTEUR" \
+              npx electron-builder --mac --publish never
+            rm -f "$RUNNER_TEMP/cle-apple.p8"
+            echo "signe=oui" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Pas de certificat Apple dans les secrets : Vault Mac signé « ad hoc », pour essai seulement."
+            CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false
+            echo "signe=non" >> "$GITHUB_OUTPUT"
+          fi
+          ls -la sortie
+
+      - name: Vérifier la signature
+        working-directory: hub/store
+        run: |
+          for app in sortie/mac-arm64/MechaVault.app sortie/mac/MechaVault.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign -dv "$app" 2>&1 | grep -E "Authority|TeamIdentifier|Signature|flags" || true
+            lipo -archs "$app/Contents/MacOS/MechaVault"
+          done
+          if [ "${{ steps.fabriquer.outputs.signe }}" = "oui" ]; then
+            spctl --assess --type execute --verbose=4 sortie/mac-arm64/MechaVault.app
+            xcrun stapler validate sortie/mac-arm64/MechaVault.app
+            for dmg in sortie/*.dmg; do spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg" || true; done
+          fi
+
+      - name: Essai du Vault fabriqué (il s'ouvre et affiche son accueil)
+        working-directory: hub/store
+        run: |
+          ditto sortie/mac-arm64/MechaVault.app /Applications/MechaVault.app
+          export MECHAVAULT_DOSSIER="$RUNNER_TEMP/essai/MechaPizzAI"
+          perl -e 'alarm 120; exec @ARGV' /Applications/MechaVault.app/Contents/MacOS/MechaVault --capture="$RUNNER_TEMP/accueil.png" --attente=8000 > "$RUNNER_TEMP/vault.log" 2>&1 || true
+          cat "$RUNNER_TEMP/vault.log" | tail -40
+          test -s "$RUNNER_TEMP/accueil.png" || { echo "::error::Le Vault Mac ne s'est pas ouvert."; exit 1; }
+          cp "$RUNNER_TEMP/accueil.png" sortie/capture-accueil.png
+
+      - name: Garder le Vault Mac (essai)
+        uses: actions/upload-artifact@v4
+        with:
+          name: mechavault-${{ inputs.version }}-mac
+          retention-days: 14
+          path: |
+            hub/store/sortie/*.dmg
+            hub/store/sortie/*.zip
+            hub/store/sortie/latest-mac.yml
+            hub/store/sortie/capture-accueil.png
+
+      - name: Ajouter à la release v${{ inputs.version }}
+        if: inputs.publier
+        working-directory: hub/store
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ steps.fabriquer.outputs.signe }}" != "oui" ]; then
+            echo "::error::Un Vault Mac non signé par Apple n'est jamais publié aux membres. Ajoute d'abord le certificat (voir l'en-tête de ce fichier)."
+            exit 1
+          fi
+          gh release view "v${{ inputs.version }}" -R "$GITHUB_REPOSITORY" > /dev/null
+          # Les liens fixes donnés aux nouveaux membres : toujours la dernière version.
+          cp "sortie/MechaVault-${{ inputs.version }}-mac-arm64.dmg" sortie/MechaVault-Mac.dmg
+          cp "sortie/MechaVault-${{ inputs.version }}-mac-x64.dmg" sortie/MechaVault-Mac-Intel.dmg
+          gh release upload "v${{ inputs.version }}" -R "$GITHUB_REPOSITORY" --clobber \
+            sortie/MechaVault-${{ inputs.version }}-mac-*.dmg sortie/MechaVault-${{ inputs.version }}-mac-*.zip \
+            sortie/*.blockmap sortie/latest-mac.yml sortie/MechaVault-Mac.dmg sortie/MechaVault-Mac-Intel.dmg
+          echo "Vault Mac ${{ inputs.version }} publié : https://github.com/$GITHUB_REPOSITORY/releases/tag/v${{ inputs.version }}"
+
+  logiciels:
+    name: Logiciels partagés sur ${{ matrix.nom }}
+    if: inputs.logiciels
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - nom: Mac à puce Apple
+            machine: macos-15
+          - nom: Mac Intel
+            machine: macos-15-intel
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 60
+    steps:
+      - name: Code du Hub
+        uses: actions/checkout@v4
+        with:
+          repository: mechapizzai-lab/mechavault-hub
+          ref: ${{ inputs.commit }}
+          ssh-key: ${{ secrets.HUB_CLE_DEPLOIEMENT }}
+          path: hub
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Installer
+        working-directory: hub/store
+        run: npm ci --no-audit --no-fund
+      - name: Télécharger, installer et lancer chaque logiciel comme le fait le Vault, puis démarrer PostgreSQL et Mailpit
+        working-directory: hub/store
+        run: node --import tsx scripts/essai-logiciels.ts "$RUNNER_TEMP/outils" --services
