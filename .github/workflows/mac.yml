@@ -46,7 +46,7 @@ jobs:
     timeout-minutes: 80
     steps:
       - name: Code du Hub
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: mechapizzai-lab/mechavault-hub
           ref: ${{ inputs.commit }}
@@ -54,7 +54,7 @@ jobs:
           path: hub
           persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -95,13 +95,19 @@ jobs:
           CLE_ID: ${{ secrets.APPLE_API_CLE_ID }}
           EMETTEUR: ${{ secrets.APPLE_API_EMETTEUR }}
         run: |
-          if [ -n "$CERTIFICAT" ] && [ -n "$CLE_P8" ]; then
-            printf '%s' "$CLE_P8" > "$RUNNER_TEMP/cle-apple.p8"
-            CSC_LINK="$CERTIFICAT" CSC_KEY_PASSWORD="$CERTIFICAT_MOT_DE_PASSE" \
-            APPLE_API_KEY="$RUNNER_TEMP/cle-apple.p8" APPLE_API_KEY_ID="$CLE_ID" APPLE_API_ISSUER="$EMETTEUR" \
-              npx electron-builder --mac --publish never
+          if [ -n "$CERTIFICAT" ]; then
+            export CSC_LINK="$CERTIFICAT" CSC_KEY_PASSWORD="$CERTIFICAT_MOT_DE_PASSE"
+            if [ -n "$CLE_P8" ]; then
+              printf '%s' "$CLE_P8" > "$RUNNER_TEMP/cle-apple.p8"
+              export APPLE_API_KEY="$RUNNER_TEMP/cle-apple.p8" APPLE_API_KEY_ID="$CLE_ID" APPLE_API_ISSUER="$EMETTEUR"
+              etat=oui
+            else
+              echo "::warning::Pas de clé de notarisation dans les secrets : Vault Mac signé mais pas validé par Apple, pour essai seulement."
+              etat=sans-notarisation
+            fi
+            npx electron-builder --mac --publish never
             rm -f "$RUNNER_TEMP/cle-apple.p8"
-            echo "signe=oui" >> "$GITHUB_OUTPUT"
+            echo "signe=$etat" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::Pas de certificat Apple dans les secrets : Vault Mac signé « ad hoc », pour essai seulement."
             CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false
@@ -134,7 +140,7 @@ jobs:
           cp "$RUNNER_TEMP/accueil.png" sortie/capture-accueil.png
 
       - name: Garder le Vault Mac (essai)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mechavault-${{ inputs.version }}-mac
           retention-days: 14
@@ -151,7 +157,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "${{ steps.fabriquer.outputs.signe }}" != "oui" ]; then
-            echo "::error::Un Vault Mac non signé par Apple n'est jamais publié aux membres. Ajoute d'abord le certificat (voir l'en-tête de ce fichier)."
+            echo "::error::Un Vault Mac qui n'est pas signé et validé par Apple n'est jamais publié aux membres. Ajoute d'abord le certificat et la clé de notarisation (voir l'en-tête de ce fichier)."
             exit 1
           fi
           gh release view "v${{ inputs.version }}" -R "$GITHUB_REPOSITORY" > /dev/null
@@ -178,14 +184,14 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Code du Hub
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: mechapizzai-lab/mechavault-hub
           ref: ${{ inputs.commit }}
           ssh-key: ${{ secrets.HUB_CLE_DEPLOIEMENT }}
           path: hub
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - name: Installer
