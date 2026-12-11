@@ -124,9 +124,15 @@ jobs:
             lipo -archs "$app/Contents/MacOS/MechaVault"
           done
           if [ "${{ steps.fabriquer.outputs.signe }}" = "oui" ]; then
-            spctl --assess --type execute --verbose=4 sortie/mac-arm64/MechaVault.app
-            xcrun stapler validate sortie/mac-arm64/MechaVault.app
-            for dmg in sortie/*.dmg; do spctl --assess --type open --context context:primary-signature --verbose=4 "$dmg" || true; done
+            # Le Vault tel que le membre l'aura : celui qui est dans chaque .dmg doit être validé par Apple, avec le
+            # ticket agrafé (il s'ouvre même hors ligne). Le .dmg lui-même n'est pas signé, comme d'habitude.
+            for dmg in sortie/*.dmg; do
+              point="$RUNNER_TEMP/dmg-$(basename "$dmg" .dmg)"
+              hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$point" "$dmg" > /dev/null
+              spctl --assess --type execute --verbose=4 "$point/MechaVault.app"
+              xcrun stapler validate "$point/MechaVault.app"
+              hdiutil detach -force "$point" > /dev/null
+            done
           fi
 
       - name: Essai du Vault fabriqué (il s'ouvre et affiche son accueil)
@@ -139,6 +145,13 @@ jobs:
           test -s "$RUNNER_TEMP/accueil.png" || { echo "::error::Le Vault Mac ne s'est pas ouvert."; exit 1; }
           cp "$RUNNER_TEMP/accueil.png" sortie/capture-accueil.png
 
+      - name: Garder la capture de l'accueil (à regarder sans tout télécharger)
+        uses: actions/upload-artifact@v7
+        with:
+          name: capture-${{ inputs.version }}-mac
+          retention-days: 14
+          path: hub/store/sortie/capture-accueil.png
+
       - name: Garder le Vault Mac (essai)
         uses: actions/upload-artifact@v7
         with:
@@ -148,7 +161,6 @@ jobs:
             hub/store/sortie/*.dmg
             hub/store/sortie/*.zip
             hub/store/sortie/latest-mac.yml
-            hub/store/sortie/capture-accueil.png
 
       - name: Ajouter à la release v${{ inputs.version }}
         if: inputs.publier
